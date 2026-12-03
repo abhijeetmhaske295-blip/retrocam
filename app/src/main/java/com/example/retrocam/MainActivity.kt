@@ -2,23 +2,27 @@ package com.example.retrocam
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.ScaleGestureDetector
 import android.view.Surface
-import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
@@ -32,6 +36,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -40,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var glSurfaceView: GLSurfaceView
     private lateinit var topBar: LinearLayout
     private lateinit var btnRecord: ImageButton
+    private lateinit var btnCapturePhoto: ImageButton
     private lateinit var btnSwitchCamera: ImageButton
     private lateinit var btnFlash: ImageButton
     private lateinit var btnZoomIn: ImageButton
@@ -56,17 +62,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRatio11: Button
     private lateinit var btnRatio45: Button
     private lateinit var btnRatio23: Button
-    private lateinit var btnMultiRec: Button
-
-    private lateinit var progressOverlay: LinearLayout
-    private lateinit var tvProgressMessage: TextView
 
     private var renderer: CamcorderRenderer? = null
     private var cameraManager: CameraManager? = null
     private var encoder: CamcorderMediaEncoder? = null
 
     private var isRecording = false
-    private var isMultiFormatEnabled = false
     private var activeAspectRatio = CamcorderAspectRatio.RATIO_16_9
 
     private var scaleGestureDetector: ScaleGestureDetector? = null
@@ -112,6 +113,7 @@ class MainActivity : AppCompatActivity() {
         glSurfaceView = findViewById(R.id.glSurfaceView)
         topBar = findViewById(R.id.topBar)
         btnRecord = findViewById(R.id.btnRecord)
+        btnCapturePhoto = findViewById(R.id.btnCapturePhoto)
         btnSwitchCamera = findViewById(R.id.btnSwitchCamera)
         btnFlash = findViewById(R.id.btnFlash)
         btnZoomIn = findViewById(R.id.btnZoomIn)
@@ -128,10 +130,6 @@ class MainActivity : AppCompatActivity() {
         btnRatio11 = findViewById(R.id.btnRatio11)
         btnRatio45 = findViewById(R.id.btnRatio45)
         btnRatio23 = findViewById(R.id.btnRatio23)
-        btnMultiRec = findViewById(R.id.btnMultiRec)
-
-        progressOverlay = findViewById(R.id.progressOverlay)
-        tvProgressMessage = findViewById(R.id.tvProgressMessage)
 
         applyWindowInsets()
         setupOrientationListener()
@@ -146,7 +144,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        ViewCompat.setOnApplyWindowInsetsListener(btnRecord) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.bottomControls)) { view, insets ->
             val navBarHeight = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
             val params = view.layoutParams as? ViewGroup.MarginLayoutParams
             if (params != null) {
@@ -293,21 +291,9 @@ class MainActivity : AppCompatActivity() {
         btnRatio45.setOnClickListener { selectAspectRatio(CamcorderAspectRatio.RATIO_4_5, btnRatio45) }
         btnRatio23.setOnClickListener { selectAspectRatio(CamcorderAspectRatio.RATIO_2_3, btnRatio23) }
 
-        // Multi-Rec Toggle Button
-        btnMultiRec.setOnClickListener {
-            if (isRecording) {
-                Toast.makeText(this, "Cannot change Multi-Rec during recording", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            isMultiFormatEnabled = !isMultiFormatEnabled
-            if (isMultiFormatEnabled) {
-                btnMultiRec.text = "Multi-Rec: ON"
-                btnMultiRec.setBackgroundColor(Color.parseColor("#FF8C00"))
-                Toast.makeText(this, "Multi-Format mode enabled: 3 videos (16:9, 4:3, 1:1) will be generated", Toast.LENGTH_SHORT).show()
-            } else {
-                btnMultiRec.text = "Multi-Rec: OFF"
-                btnMultiRec.setBackgroundColor(Color.parseColor("#66000000"))
-            }
+        // Photo Capture Button
+        btnCapturePhoto.setOnClickListener {
+            capturePhoto()
         }
 
         // Record Button
@@ -317,6 +303,55 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startRecording()
             }
+        }
+    }
+
+    private fun capturePhoto() {
+        val rend = renderer ?: return
+        Toast.makeText(this, "Capturing photo...", Toast.LENGTH_SHORT).show()
+        rend.capturePhoto { bitmap ->
+            lifecycleScope.launch(Dispatchers.IO) {
+                val uri = savePhotoToGallery(bitmap)
+                runOnUiThread {
+                    if (uri != null) {
+                        Toast.makeText(this@MainActivity, "Photo saved to Gallery (Pictures/RetroCam)", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this@MainActivity, "Failed to save photo", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun savePhotoToGallery(bitmap: Bitmap): Uri? {
+        val fileName = "RetroCam_Photo_${System.currentTimeMillis()}.jpg"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/RetroCam")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+
+        val resolver = contentResolver
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val itemUri = resolver.insert(collection, values) ?: return null
+
+        try {
+            resolver.openOutputStream(itemUri)?.use { outputStream ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, outputStream)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(itemUri, values, null, null)
+            }
+            bitmap.recycle()
+            return itemUri
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Error saving photo to gallery", e)
+            return null
         }
     }
 
@@ -386,8 +421,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startRecording() {
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val ratioToRecord = if (isMultiFormatEnabled) CamcorderAspectRatio.RATIO_16_9 else activeAspectRatio
-        val (recW, recH) = ratioToRecord.getDimensions(isLandscape)
+        val (recW, recH) = activeAspectRatio.getDimensions(isLandscape)
 
         val enc = CamcorderMediaEncoder(this, recW, recH, 4_000_000)
         try {
@@ -400,8 +434,7 @@ class MainActivity : AppCompatActivity() {
 
             btnRecord.setImageResource(0)
             btnRecord.setBackgroundResource(R.drawable.bg_recording_active)
-            val msg = if (isMultiFormatEnabled) "Multi-Format Recording..." else "Recording (${activeAspectRatio.label})..."
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Recording (${activeAspectRatio.label})...", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             Toast.makeText(this, "Error starting recording: ${e.message}", Toast.LENGTH_LONG).show()
         }
@@ -409,46 +442,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopRecording() {
         renderer?.stopRecording()
-        val enc = encoder
+        val savedUri = encoder?.stop()
         encoder = null
         isRecording = false
 
         btnRecord.setBackgroundResource(R.drawable.bg_record_button)
-
-        if (isMultiFormatEnabled) {
-            val masterFile = enc?.stopWithoutGallerySave()
-            if (masterFile == null || !masterFile.exists()) {
-                Toast.makeText(this, "Error: Master recording failed", Toast.LENGTH_LONG).show()
-                return
-            }
-
-            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            lifecycleScope.launch {
-                progressOverlay.visibility = View.VISIBLE
-                val uris = MultiFormatVideoProcessor.processMultiFormatRecording(
-                    context = this@MainActivity,
-                    masterFile = masterFile,
-                    isLandscape = isLandscape,
-                    onProgress = { msg ->
-                        runOnUiThread { tvProgressMessage.text = msg }
-                    }
-                )
-                progressOverlay.visibility = View.GONE
-                if (uris.size >= 3) {
-                    Toast.makeText(this@MainActivity, "Saved 3 videos to Gallery (16:9, 4:3, 1:1)!", Toast.LENGTH_LONG).show()
-                } else if (uris.isNotEmpty()) {
-                    Toast.makeText(this@MainActivity, "Saved ${uris.size} videos to Gallery", Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(this@MainActivity, "Failed to save multi-format videos", Toast.LENGTH_LONG).show()
-                }
-            }
+        if (savedUri != null) {
+            Toast.makeText(this, "Saved to Gallery (Movies/RetroCam)", Toast.LENGTH_LONG).show()
         } else {
-            val savedUri = enc?.stop()
-            if (savedUri != null) {
-                Toast.makeText(this, "Saved to Gallery (Movies/RetroCam)", Toast.LENGTH_LONG).show()
-            } else {
-                Toast.makeText(this, "Failed to save video", Toast.LENGTH_LONG).show()
-            }
+            Toast.makeText(this, "Failed to save video", Toast.LENGTH_LONG).show()
         }
     }
 

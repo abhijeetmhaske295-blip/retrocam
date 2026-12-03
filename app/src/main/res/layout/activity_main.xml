@@ -29,7 +29,7 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <!-- Row 1: Presets & Quick Action Buttons -->
+        <!-- Row 1: Presets & Action Icons -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -145,7 +145,7 @@
                 app:tint="@color/white" />
         </LinearLayout>
 
-        <!-- Row 2: Aspect Ratio Buttons & Multi-Format Toggle -->
+        <!-- Row 2: Aspect Ratio Buttons -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -263,24 +263,6 @@
                         app:cornerRadius="16dp" />
                 </LinearLayout>
             </HorizontalScrollView>
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnMultiRec"
-                style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="6dp"
-                android:backgroundTint="@color/preset_unselected"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="Multi-Rec: OFF"
-                android:textAllCaps="false"
-                android:textColor="@color/white"
-                android:textSize="11sp"
-                app:cornerRadius="16dp" />
         </LinearLayout>
     </LinearLayout>
 
@@ -332,47 +314,45 @@
             app:tint="@color/white" />
     </LinearLayout>
 
-    <!-- Bottom Controls -->
-    <ImageButton
-        android:id="@+id/btnRecord"
-        android:layout_width="76dp"
-        android:layout_height="76dp"
-        android:layout_marginBottom="28dp"
-        android:background="@drawable/bg_record_button"
-        android:contentDescription="Record"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent" />
-
-    <!-- Processing Overlay Bar -->
+    <!-- Bottom Shutter & Photo Capture Controls -->
     <LinearLayout
-        android:id="@+id/progressOverlay"
+        android:id="@+id/bottomControls"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:background="@drawable/bg_overlay_bar"
-        android:gravity="center"
+        android:layout_marginBottom="28dp"
+        android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="20dp"
-        android:paddingVertical="12dp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/btnRecord"
+        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
-        <ProgressBar
-            android:layout_width="24dp"
-            android:layout_height="24dp"
-            android:indeterminateTint="@color/preset_selected" />
+        <!-- Space left balancing -->
+        <View
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginEnd="24dp"
+            android:visibility="invisible" />
 
-        <TextView
-            android:id="@+id/tvProgressMessage"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:text="Generating 3 video formats..."
-            android:textColor="@color/white"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+        <!-- Big Red Record Button -->
+        <ImageButton
+            android:id="@+id/btnRecord"
+            android:layout_width="76dp"
+            android:layout_height="76dp"
+            android:background="@drawable/bg_record_button"
+            android:contentDescription="Record" />
+
+        <!-- Photo Capture Button -->
+        <ImageButton
+            android:id="@+id/btnCapturePhoto"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginStart="24dp"
+            android:background="@drawable/bg_photo_button"
+            android:contentDescription="Capture Photo"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_photo_camera"
+            app:tint="@color/black" />
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

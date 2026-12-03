@@ -1,6 +1,8 @@
 package com.example.retrocam
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -76,6 +78,9 @@ class CamcorderRenderer(
     var showZoomBar = false
     private var zoomBarHideTimeMs = 0L
     var batteryPercent = 85
+
+    @Volatile
+    private var photoCaptureCallback: ((Bitmap) -> Unit)? = null
 
     @Volatile
     private var isRecording = false
@@ -264,6 +269,41 @@ class CamcorderRenderer(
         // Pass 2A: Render FBO -> GLSurfaceView Screen (Formatted to active aspect ratio)
         renderFboAndOsd(screenWidth, screenHeight)
 
+        // Check if Photo Capture request is pending
+        val cb = photoCaptureCallback
+        if (cb != null) {
+            photoCaptureCallback = null
+
+            val targetRatio = currentAspectRatio.widthRatio / currentAspectRatio.heightRatio
+            val viewRatio = screenWidth.toFloat() / screenHeight.toFloat()
+
+            var vpWidth = screenWidth
+            var vpHeight = screenHeight
+            var vpX = 0
+            var vpY = 0
+
+            if (viewRatio > targetRatio) {
+                vpWidth = (screenHeight * targetRatio).toInt()
+                vpX = (screenWidth - vpWidth) / 2
+            } else {
+                vpHeight = (screenWidth / targetRatio).toInt()
+                vpY = (screenHeight - vpHeight) / 2
+            }
+
+            val buffer = ByteBuffer.allocateDirect(vpWidth * vpHeight * 4)
+            buffer.order(ByteOrder.nativeOrder())
+            GLES20.glReadPixels(vpX, vpY, vpWidth, vpHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer)
+
+            val bitmap = Bitmap.createBitmap(vpWidth, vpHeight, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(buffer)
+
+            val flipMatrix = Matrix().apply { postScale(1.0f, -1.0f) }
+            val flippedBitmap = Bitmap.createBitmap(bitmap, 0, 0, vpWidth, vpHeight, flipMatrix, true)
+            bitmap.recycle()
+
+            cb(flippedBitmap)
+        }
+
         // Pass 2B: Render FBO -> Encoder Surface (if recording)
         if (isRecording && encoderInputSurface != null) {
             setupEncoderEglSurfaceIfNeeded()
@@ -351,6 +391,10 @@ class CamcorderRenderer(
 
     override fun onFrameAvailable(st: SurfaceTexture?) {
         glSurfaceView.requestRender()
+    }
+
+    fun capturePhoto(onCaptured: (Bitmap) -> Unit) {
+        photoCaptureCallback = onCaptured
     }
 
     fun setPreset(preset: CamcorderPreset) {
