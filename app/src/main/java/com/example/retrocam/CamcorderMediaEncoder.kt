@@ -16,7 +16,6 @@ import android.util.Log
 import android.view.Surface
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Random
@@ -57,11 +56,9 @@ class CamcorderMediaEncoder(
         get() = encoderInputSurface ?: throw IllegalStateException("Encoder not prepared")
 
     fun prepare() {
-        // Output File
         val tempDir = context.cacheDir
         outputFile = File(tempDir, "retrocam_${System.currentTimeMillis()}.mp4")
 
-        // 1. Setup Video Codec
         val videoFormat = MediaFormat.createVideoFormat(MIME_VIDEO, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
@@ -73,7 +70,6 @@ class CamcorderMediaEncoder(
             encoderInputSurface = createInputSurface()
         }
 
-        // 2. Setup Audio Codec
         val audioFormat = MediaFormat.createAudioFormat(MIME_AUDIO, SAMPLE_RATE, 2).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
@@ -83,7 +79,6 @@ class CamcorderMediaEncoder(
             configure(audioFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         }
 
-        // 3. Setup MediaMuxer
         mediaMuxer = MediaMuxer(outputFile!!.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
         videoTrackIndex = -1
@@ -117,17 +112,15 @@ class CamcorderMediaEncoder(
         audioThread = Thread({ recordAndEncodeAudio() }, "AudioEncoderThread").apply { start() }
     }
 
-    fun stop(): Uri? {
+    fun stopWithoutGallerySave(): File? {
         isRecording = false
 
-        // Signal video encoder EOS
         try {
             videoCodec?.signalEndOfInputStream()
         } catch (e: Exception) {
             Log.e(TAG, "Error signaling video EOS", e)
         }
 
-        // Wait for threads
         try {
             videoThread?.join(2000)
             audioThread?.join(2000)
@@ -135,7 +128,6 @@ class CamcorderMediaEncoder(
             Log.e(TAG, "Thread join interrupted", e)
         }
 
-        // Stop AudioRecord
         try {
             audioRecord?.stop()
             audioRecord?.release()
@@ -144,7 +136,6 @@ class CamcorderMediaEncoder(
             Log.e(TAG, "Error stopping AudioRecord", e)
         }
 
-        // Stop Codecs
         try {
             videoCodec?.stop()
             videoCodec?.release()
@@ -157,7 +148,6 @@ class CamcorderMediaEncoder(
             Log.e(TAG, "Error releasing codecs", e)
         }
 
-        // Stop Muxer
         synchronized(this) {
             if (isMuxerStarted) {
                 try {
@@ -171,8 +161,12 @@ class CamcorderMediaEncoder(
             mediaMuxer = null
         }
 
-        // Save to MediaStore
-        return outputFile?.let { saveToGallery(context, it) }
+        return outputFile
+    }
+
+    fun stop(): Uri? {
+        val file = stopWithoutGallerySave()
+        return file?.let { saveToGallery(context, it) }
     }
 
     private fun drainVideoEncoder() {
@@ -226,26 +220,22 @@ class CamcorderMediaEncoder(
         val random = Random()
         var prevLeft = 0f
         var prevRight = 0f
-        val alpha = 0.4f // Low-pass filter coefficient (~4kHz cutoff)
+        val alpha = 0.4f
         var presentationTimeUs = 0L
 
         while (isRecording) {
             val readSize = record.read(pcmBuffer, 0, pcmBuffer.size)
             if (readSize > 0) {
-                // Apply Camcorder Audio Effects (Low-pass, hiss, narrow stereo)
                 for (i in 0 until readSize step 2) {
-                    var l = pcmBuffer[i].toFloat()
-                    var r = if (i + 1 < readSize) pcmBuffer[i + 1].toFloat() else l
+                    val l = pcmBuffer[i].toFloat()
+                    val r = if (i + 1 < readSize) pcmBuffer[i + 1].toFloat() else l
 
-                    // 1. Narrow stereo (blend channels)
                     val narrowL = 0.75f * l + 0.25f * r
                     val narrowR = 0.75f * r + 0.25f * l
 
-                    // 2. Low-pass filter (RC low-pass)
                     prevLeft = prevLeft + alpha * (narrowL - prevLeft)
                     prevRight = prevRight + alpha * (narrowR - prevRight)
 
-                    // 3. Faint tape hiss
                     val hissL = (random.nextInt(300) - 150).toFloat()
                     val hissR = (random.nextInt(300) - 150).toFloat()
 
@@ -255,7 +245,6 @@ class CamcorderMediaEncoder(
                     }
                 }
 
-                // Feed PCM to Audio Codec
                 val inputBufferIndex = codec.dequeueInputBuffer(10_000L)
                 if (inputBufferIndex >= 0) {
                     val inputBuffer = codec.getInputBuffer(inputBufferIndex)
@@ -271,7 +260,6 @@ class CamcorderMediaEncoder(
                 }
             }
 
-            // Drain Audio Codec Output
             while (true) {
                 val outputBufferIndex = codec.dequeueOutputBuffer(audioBufferInfo, 0L)
                 if (outputBufferIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {

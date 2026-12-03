@@ -18,14 +18,18 @@ import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.ScaleGestureDetector
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -44,15 +48,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPresetMiniDv: Button
 
     private lateinit var btnRatio169: Button
+    private lateinit var btnRatio43: Button
     private lateinit var btnRatio11: Button
     private lateinit var btnRatio45: Button
     private lateinit var btnRatio23: Button
+    private lateinit var btnMultiRec: Button
+
+    private lateinit var progressOverlay: LinearLayout
+    private lateinit var tvProgressMessage: TextView
 
     private var renderer: CamcorderRenderer? = null
     private var cameraManager: CameraManager? = null
     private var encoder: CamcorderMediaEncoder? = null
 
     private var isRecording = false
+    private var isMultiFormatEnabled = false
     private var activeAspectRatio = CamcorderAspectRatio.RATIO_16_9
 
     private var scaleGestureDetector: ScaleGestureDetector? = null
@@ -109,9 +119,14 @@ class MainActivity : AppCompatActivity() {
         btnPresetMiniDv = findViewById(R.id.btnPresetMiniDv)
 
         btnRatio169 = findViewById(R.id.btnRatio169)
+        btnRatio43 = findViewById(R.id.btnRatio43)
         btnRatio11 = findViewById(R.id.btnRatio11)
         btnRatio45 = findViewById(R.id.btnRatio45)
         btnRatio23 = findViewById(R.id.btnRatio23)
+        btnMultiRec = findViewById(R.id.btnMultiRec)
+
+        progressOverlay = findViewById(R.id.progressOverlay)
+        tvProgressMessage = findViewById(R.id.tvProgressMessage)
 
         setupOrientationListener()
         checkPermissions()
@@ -249,9 +264,27 @@ class MainActivity : AppCompatActivity() {
 
         // Ratio Selector Buttons
         btnRatio169.setOnClickListener { selectAspectRatio(CamcorderAspectRatio.RATIO_16_9, btnRatio169) }
+        btnRatio43.setOnClickListener { selectAspectRatio(CamcorderAspectRatio.RATIO_4_3, btnRatio43) }
         btnRatio11.setOnClickListener { selectAspectRatio(CamcorderAspectRatio.RATIO_1_1, btnRatio11) }
         btnRatio45.setOnClickListener { selectAspectRatio(CamcorderAspectRatio.RATIO_4_5, btnRatio45) }
         btnRatio23.setOnClickListener { selectAspectRatio(CamcorderAspectRatio.RATIO_2_3, btnRatio23) }
+
+        // Multi-Rec Toggle Button
+        btnMultiRec.setOnClickListener {
+            if (isRecording) {
+                Toast.makeText(this, "Cannot change Multi-Rec during recording", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            isMultiFormatEnabled = !isMultiFormatEnabled
+            if (isMultiFormatEnabled) {
+                btnMultiRec.text = "Multi-Rec: ON"
+                btnMultiRec.setBackgroundColor(Color.parseColor("#FF8C00"))
+                Toast.makeText(this, "Multi-Format mode enabled: 3 videos (16:9, 4:3, 1:1) will be generated", Toast.LENGTH_SHORT).show()
+            } else {
+                btnMultiRec.text = "Multi-Rec: OFF"
+                btnMultiRec.setBackgroundColor(Color.parseColor("#66000000"))
+            }
+        }
 
         // Record Button
         btnRecord.setOnClickListener {
@@ -319,6 +352,7 @@ class MainActivity : AppCompatActivity() {
         val selectedColor = Color.parseColor("#FF8C00")
 
         btnRatio169.setBackgroundColor(unselectedColor)
+        btnRatio43.setBackgroundColor(unselectedColor)
         btnRatio11.setBackgroundColor(unselectedColor)
         btnRatio45.setBackgroundColor(unselectedColor)
         btnRatio23.setBackgroundColor(unselectedColor)
@@ -328,7 +362,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun startRecording() {
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val (recW, recH) = activeAspectRatio.getDimensions(isLandscape)
+        val ratioToRecord = if (isMultiFormatEnabled) CamcorderAspectRatio.RATIO_16_9 else activeAspectRatio
+        val (recW, recH) = ratioToRecord.getDimensions(isLandscape)
 
         val enc = CamcorderMediaEncoder(this, recW, recH, 4_000_000)
         try {
@@ -341,7 +376,8 @@ class MainActivity : AppCompatActivity() {
 
             btnRecord.setImageResource(0)
             btnRecord.setBackgroundResource(R.drawable.bg_recording_active)
-            Toast.makeText(this, "Recording (${activeAspectRatio.label})...", Toast.LENGTH_SHORT).show()
+            val msg = if (isMultiFormatEnabled) "Multi-Format Recording..." else "Recording (${activeAspectRatio.label})..."
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             Toast.makeText(this, "Error starting recording: ${e.message}", Toast.LENGTH_LONG).show()
         }
@@ -349,15 +385,46 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopRecording() {
         renderer?.stopRecording()
-        val savedUri = encoder?.stop()
+        val enc = encoder
         encoder = null
         isRecording = false
 
         btnRecord.setBackgroundResource(R.drawable.bg_record_button)
-        if (savedUri != null) {
-            Toast.makeText(this, "Saved to Gallery (Movies/RetroCam)", Toast.LENGTH_LONG).show()
+
+        if (isMultiFormatEnabled) {
+            val masterFile = enc?.stopWithoutGallerySave()
+            if (masterFile == null || !masterFile.exists()) {
+                Toast.makeText(this, "Error: Master recording failed", Toast.LENGTH_LONG).show()
+                return
+            }
+
+            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            lifecycleScope.launch {
+                progressOverlay.visibility = View.VISIBLE
+                val uris = MultiFormatVideoProcessor.processMultiFormatRecording(
+                    context = this@MainActivity,
+                    masterFile = masterFile,
+                    isLandscape = isLandscape,
+                    onProgress = { msg ->
+                        runOnUiThread { tvProgressMessage.text = msg }
+                    }
+                )
+                progressOverlay.visibility = View.GONE
+                if (uris.size >= 3) {
+                    Toast.makeText(this@MainActivity, "Saved 3 videos to Gallery (16:9, 4:3, 1:1)!", Toast.LENGTH_LONG).show()
+                } else if (uris.isNotEmpty()) {
+                    Toast.makeText(this@MainActivity, "Saved ${uris.size} videos to Gallery", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "Failed to save multi-format videos", Toast.LENGTH_LONG).show()
+                }
+            }
         } else {
-            Toast.makeText(this, "Failed to save video", Toast.LENGTH_LONG).show()
+            val savedUri = enc?.stop()
+            if (savedUri != null) {
+                Toast.makeText(this, "Saved to Gallery (Movies/RetroCam)", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, "Failed to save video", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
