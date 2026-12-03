@@ -19,6 +19,7 @@ import android.view.OrientationEventListener
 import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.ImageButton
@@ -28,6 +29,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -35,6 +38,7 @@ import java.util.Locale
 class MainActivity : AppCompatActivity() {
 
     private lateinit var glSurfaceView: GLSurfaceView
+    private lateinit var topBar: LinearLayout
     private lateinit var btnRecord: ImageButton
     private lateinit var btnSwitchCamera: ImageButton
     private lateinit var btnFlash: ImageButton
@@ -106,6 +110,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         glSurfaceView = findViewById(R.id.glSurfaceView)
+        topBar = findViewById(R.id.topBar)
         btnRecord = findViewById(R.id.btnRecord)
         btnSwitchCamera = findViewById(R.id.btnSwitchCamera)
         btnFlash = findViewById(R.id.btnFlash)
@@ -128,9 +133,28 @@ class MainActivity : AppCompatActivity() {
         progressOverlay = findViewById(R.id.progressOverlay)
         tvProgressMessage = findViewById(R.id.tvProgressMessage)
 
+        applyWindowInsets()
         setupOrientationListener()
         checkPermissions()
         setupListeners()
+    }
+
+    private fun applyWindowInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(topBar) { view, insets ->
+            val statusBarHeight = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            view.setPadding(view.paddingLeft, statusBarHeight + 10, view.paddingRight, view.paddingBottom)
+            insets
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(btnRecord) { view, insets ->
+            val navBarHeight = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val params = view.layoutParams as? ViewGroup.MarginLayoutParams
+            if (params != null) {
+                params.bottomMargin = navBarHeight + 28
+                view.layoutParams = params
+            }
+            insets
+        }
     }
 
     private fun setupOrientationListener() {
