@@ -4,19 +4,18 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
-import android.opengl.EGL14
-import android.opengl.EGLConfig
-import android.opengl.EGLContext
-import android.opengl.EGLDisplay
-import android.opengl.EGLExt
-import android.opengl.EGLSurface
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import javax.microedition.khronos.egl.EGLConfig as GL10EGLConfig
+import javax.microedition.khronos.egl.EGL10
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLContext
+import javax.microedition.khronos.egl.EGLDisplay
+import javax.microedition.khronos.egl.EGLSurface
 import javax.microedition.khronos.opengles.GL10
 
 class CamcorderRenderer(
@@ -26,6 +25,7 @@ class CamcorderRenderer(
 ) : GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
 
     companion object {
+        private const val TAG = "CamcorderRenderer"
         private const val FBO_WIDTH = 720
         private const val FBO_HEIGHT = 404
     }
@@ -88,10 +88,13 @@ class CamcorderRenderer(
     private var videoWidth = 1280
     private var videoHeight = 720
 
-    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-    private var screenEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-    private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    // Native EGL10 references for GLSurfaceView thread compatibility
+    private var egl10: EGL10? = null
+    private var eglDisplay10: EGLDisplay = EGL10.EGL_NO_DISPLAY
+    private var eglContext10: EGLContext = EGL10.EGL_NO_CONTEXT
+    private var eglConfig10: EGLConfig? = null
+    private var screenEglSurface10: EGLSurface = EGL10.EGL_NO_SURFACE
+    private var encoderEglSurface10: EGLSurface = EGL10.EGL_NO_SURFACE
 
     private val osdOverlay = OsdOverlay(context)
 
@@ -140,7 +143,13 @@ class CamcorderRenderer(
         screenTexBuffer.position(0)
     }
 
-    override fun onSurfaceCreated(gl: GL10?, config: GL10EGLConfig?) {
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        val egl = EGLContext.getEGL() as EGL10
+        egl10 = egl
+        eglDisplay10 = egl.eglGetCurrentDisplay()
+        eglContext10 = egl.eglGetCurrentContext()
+        eglConfig10 = config
+
         val cameraVertexSrc = ShaderUtil.loadRawShaderString(context, R.raw.vertex)
         val cameraFragSrc = ShaderUtil.loadRawShaderString(context, R.raw.fragment)
         cameraProgram = ShaderUtil.createProgram(cameraVertexSrc, cameraFragSrc)
@@ -307,12 +316,18 @@ class CamcorderRenderer(
         // Pass 2B: Render FBO -> Encoder Surface (if recording)
         if (isRecording && encoderInputSurface != null) {
             setupEncoderEglSurfaceIfNeeded()
-            if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
-                EGL14.eglMakeCurrent(eglDisplay, encoderEglSurface, encoderEglSurface, eglContext)
-                renderFboAndOsd(videoWidth, videoHeight)
-                EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, System.nanoTime())
-                EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface)
-                EGL14.eglMakeCurrent(eglDisplay, screenEglSurface, screenEglSurface, eglContext)
+            val egl = egl10
+            val display = eglDisplay10
+            val context = eglContext10
+            val encoderSurf = encoderEglSurface10
+            val screenSurf = screenEglSurface10
+
+            if (egl != null && encoderSurf != EGL10.EGL_NO_SURFACE) {
+                if (egl.eglMakeCurrent(display, encoderSurf, encoderSurf, context)) {
+                    renderFboAndOsd(videoWidth, videoHeight)
+                    egl.eglSwapBuffers(display, encoderSurf)
+                    egl.eglMakeCurrent(display, screenSurf, screenSurf, context)
+                }
             }
         }
     }
@@ -368,25 +383,24 @@ class CamcorderRenderer(
     }
 
     private fun setupEncoderEglSurfaceIfNeeded() {
-        if (encoderEglSurface != EGL14.EGL_NO_SURFACE) return
+        if (encoderEglSurface10 != EGL10.EGL_NO_SURFACE) return
         val surface = encoderInputSurface ?: return
+        val egl = egl10 ?: return
+        val display = eglDisplay10
+        val config = eglConfig10 ?: return
 
-        val display = EGL14.eglGetCurrentDisplay()
-        val context = EGL14.eglGetCurrentContext()
-        val drawSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
-
-        val configId = IntArray(1)
-        EGL14.eglQueryContext(display, context, EGL14.EGL_CONFIG_ID, configId, 0)
-        val attribs = intArrayOf(EGL14.EGL_CONFIG_ID, configId[0], EGL14.EGL_NONE)
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val numConfigs = IntArray(1)
-        EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, numConfigs, 0)
-
-        val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
-        encoderEglSurface = EGL14.eglCreateWindowSurface(display, configs[0], surface, surfaceAttribs, 0)
-        screenEglSurface = drawSurface
-        eglDisplay = display
-        eglContext = context
+        screenEglSurface10 = egl.eglGetCurrentSurface(EGL10.EGL_DRAW)
+        try {
+            encoderEglSurface10 = egl.eglCreateWindowSurface(display, config, surface, null)
+            val err = egl.eglGetError()
+            if (err != EGL10.EGL_SUCCESS) {
+                Log.e(TAG, "eglCreateWindowSurface error: 0x${Integer.toHexString(err)}")
+                encoderEglSurface10 = EGL10.EGL_NO_SURFACE
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Exception creating encoder EGL surface", e)
+            encoderEglSurface10 = EGL10.EGL_NO_SURFACE
+        }
     }
 
     override fun onFrameAvailable(st: SurfaceTexture?) {
@@ -420,9 +434,11 @@ class CamcorderRenderer(
     fun stopRecording() {
         glSurfaceView.queueEvent {
             isRecording = false
-            if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
-                EGL14.eglDestroySurface(eglDisplay, encoderEglSurface)
-                encoderEglSurface = EGL14.EGL_NO_SURFACE
+            val egl = egl10
+            val display = eglDisplay10
+            if (egl != null && encoderEglSurface10 != EGL10.EGL_NO_SURFACE) {
+                egl.eglDestroySurface(display, encoderEglSurface10)
+                encoderEglSurface10 = EGL10.EGL_NO_SURFACE
             }
             encoderInputSurface = null
         }
